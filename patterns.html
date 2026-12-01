@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Галерея килимів</title>
+<style>
+  body{margin:0;padding:16px;background:#1d2433;color:#fff;font-family:system-ui,sans-serif}
+  h1{font-size:20px;margin:0 0 12px}
+  #g{display:flex;flex-wrap:wrap;gap:14px}
+  figure{margin:0;text-align:center;font-size:12px;font-weight:700}
+  canvas{display:block;height:300px;width:auto;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+  figcaption{margin-top:6px;opacity:.85}
+</style>
+</head>
+<body>
+<h1>Галерея візерунків (рівні 1–12 + рідкісні)</h1>
+<div id="g"></div>
+<script type="module">
+import { rugLook, drawRug, RARE_PALETTES, STYLE_NAMES } from './js/patterns.js';
+const g = document.getElementById('g');
+const add = (look, label) => {
+  const f = document.createElement('figure');
+  f.appendChild(drawRug(look));
+  const c = document.createElement('figcaption');
+  c.textContent = `${label} · ${STYLE_NAMES[look.style]} · ${look.palette.name}`;
+  f.appendChild(c); g.appendChild(f);
+};
+for (let L = 1; L <= 12; L++) add(rugLook(L), `№${L}${rugLook(L).rare ? ' ✨' : ''}`);
+const styles = ['persian', 'kilim', 'garden', 'patchwork', 'waves'];
+RARE_PALETTES.forEach((p, i) => add({ seed: 900 + i, rare: true, round: false, palette: p, style: p.rainbow ? 'waves' : styles[i] }, 'Рідкісний'));
+add({ seed: 999, rare: true, round: true, palette: RARE_PALETTES[1], style: 'mandala' }, 'Рідкісний');
+</script>
+</body>
+</html>
