@@ -111,7 +111,7 @@ export function initDecals(scene) {
 }
 export function spawnDecal(x, y, z, size, color, alpha = 0.7, life = 16) {
   const d = decals[dIdx]; dIdx = (dIdx + 1) % DECALS;
-  d.m.position.set(x, y + 0.0015, z); d.m.rotation.y = Math.random() * 7;
+  d.m.position.set(x, y + 0.004, z); d.m.rotation.y = Math.random() * 7;
   d.m.scale.set(size * (0.8 + Math.random() * 0.4), 1, size * (0.8 + Math.random() * 0.4));
   d.m.material.color.set(color); d.m.material.opacity = alpha; d.m.visible = true;
   d.age = 0; d.life = life; d.alpha = alpha;

@@ -9,7 +9,7 @@ import { rugLook, drawRug, STYLE_NAMES, PALETTES, RARE_PALETTES, RECT_STYLES } f
 import { Rug, rugMat, U, TOP } from './rug.js';
 import { TEX, initParticles, spawn, updateParticles, count, sprayTo, initAudio, setMuted, toolSound, sfx,
   setGround, initDecals, spawnDecal, clearDecals, updateDecals } from './fx.js';
-import { buildEnvironment, buildTools, MAT, mesh, DEB, gumGeo, applySkin, skinTier, SKINS, skinStart, rectFrame } from './models.js';
+import { buildEnvironment, buildTools, MAT, mesh, DEB, gumGeo, applySkin, skinTier, SKINS, skinStart, SKIN_DESC, rectFrame } from './models.js';
 
 const $ = id => document.getElementById(id);
 
@@ -29,7 +29,8 @@ function tierOf(id) {
 
 // ================= renderer / scene =================
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const isTouch = matchMedia('(pointer: coarse)').matches;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.75 : 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.shadowMap.enabled = true;
@@ -38,16 +39,16 @@ document.body.prepend(renderer.domElement);
 const aniso = renderer.capabilities.getMaxAnisotropy();
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xdde8ee);
-scene.fog = new THREE.Fog(0xdde8ee, 9, 20);
+scene.background = new THREE.Color(0x26364a);
+scene.fog = new THREE.Fog(0x26364a, 9, 20);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 80);
 // soft studio reflections: makes chrome/gold tools, wet rug and oil actually shine
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.55;
-scene.add(new THREE.HemisphereLight(0xffffff, 0xbfcad2, 1.05));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x6f86a0, 1.15));
 const sun = new THREE.DirectionalLight(0xfff6ea, 2.0);
 sun.position.set(2.5, 6, 3.2); sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+sun.shadow.mapSize.set(isTouch ? 1024 : 2048, isTouch ? 1024 : 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
 scene.add(sun);
 
 const env = buildEnvironment(scene, aniso);
@@ -65,18 +66,40 @@ const rugGroup = new THREE.Group(); scene.add(rugGroup);
 const fringeMat = MAT(0x6b5232, { roughness: 0.9 });
 
 const camBase = new THREE.Vector3(), camTarget = new THREE.Vector3();
+// the rug is framed inside the free area between the top HUD and the bottom toolbar
+function freeArea() {
+  const H = innerHeight;
+  let top = 0, bot = H;
+  for (const id of ['prog', 'order', 'tasks']) {
+    const el = $(id); if (!el || !el.offsetParent) continue;
+    const r = el.getBoundingClientRect();
+    if (id === 'tasks' && innerWidth > 820) continue; // on desktop the checklist is a side panel
+    if (r.top < H * 0.45) top = Math.max(top, r.bottom);
+  }
+  const tb = $('toolbar').getBoundingClientRect(), hint = $('hint').getBoundingClientRect();
+  bot = Math.min(tb.top, hint.height ? hint.top : tb.top);
+  top = Math.min(top + 6, H * 0.45); bot = Math.max(bot - 4, top + H * 0.3);
+  return { top, bot };
+}
 function fitCamera() {
-  const a = innerWidth / innerHeight, W = rug ? rug.W : 2, D = rug ? rug.D : 3;
+  const w = innerWidth, h = innerHeight, a = w / h, W = rug ? rug.W : 2, D = rug ? rug.D : 3;
+  renderer.setSize(w, h);
   camera.aspect = a;
-  const dist = Math.max(1.9 * D + 0.5, 2.0 * W / a + 0.4);
+  document.documentElement.style.setProperty('--hudb', $('prog').getBoundingClientRect().bottom + 'px');
+  const { top, bot } = freeArea();
+  const f = (bot - top) / h;
+  const dist = Math.max((1.62 * D + 0.35) / f, (1.95 * W + 0.3) / a);
   const el = THREE.MathUtils.degToRad(57);
   camTarget.set(0, 0, 0.02 * D);
   camBase.set(0, Math.sin(el) * dist, camTarget.z + Math.cos(el) * dist);
-  camera.position.copy(camBase); camera.lookAt(camTarget); camera.updateProjectionMatrix();
+  camera.position.copy(camBase); camera.lookAt(camTarget);
+  // shift the image so the rug sits in the middle of the free area
+  camera.setViewOffset(w, h, 0, -((top + bot) / 2 - h / 2), w, h);
+  camera.updateProjectionMatrix();
   scene.fog.near = dist * 1.7; scene.fog.far = dist * 3.8;
-  renderer.setSize(innerWidth, innerHeight);
+  document.documentElement.style.setProperty('--tbh', $('toolbar').offsetHeight + 'px');
 }
-addEventListener('resize', fitCamera);
+addEventListener('resize', () => requestAnimationFrame(fitCamera));
 
 // ================= level =================
 let rug = null, look = null, plan = null, pay = 0, par = 0;
@@ -140,7 +163,7 @@ function startLevel() {
   env.layout(W, D);
   const sb = Math.max(W, D) / 2 + 1.3;
   Object.assign(sun.shadow.camera, { left: -sb, right: sb, top: sb, bottom: -sb, near: 1, far: 18 }); sun.shadow.camera.updateProjectionMatrix();
-  fitCamera();
+  requestAnimationFrame(fitCamera);
 
   pay = levelPay(L, plan, look.rare, rug.totalArea);
   par = parTime(rug.totalArea, plan);
@@ -327,13 +350,52 @@ $('shopClose').onclick = () => { hide('shop'); refreshToolbar(); };
 $('doneShop').onclick = () => openShop();
 $('next').onclick = () => { hide('done'); state.level++; save(); startLevel(); };
 
+// ---- 3D previews of tool looks for the shop ----
+let thumbR = null;
+const thumbScene = new THREE.Scene(), thumbCam = new THREE.PerspectiveCamera(32, 1, 0.01, 30), thumbCache = {};
+function toolThumb(id, tier) {
+  const key = id + ':' + tier;
+  if (thumbCache[key]) return thumbCache[key];
+  if (!thumbR) {
+    thumbR = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    thumbR.setPixelRatio(1); thumbR.setSize(160, 160);
+    thumbR.outputColorSpace = THREE.SRGBColorSpace; thumbR.toneMapping = THREE.NeutralToneMapping;
+    thumbScene.environment = new THREE.PMREMGenerator(thumbR).fromScene(new RoomEnvironment(), 0.04).texture;
+    thumbScene.add(new THREE.HemisphereLight(0xffffff, 0x8aa0b8, 1.2));
+    const d = new THREE.DirectionalLight(0xffffff, 2); d.position.set(2, 4, 3); thumbScene.add(d);
+  }
+  const t = tools[id], g = t.group, parent = g.parent;
+  const saved = { vis: g.visible, pos: g.position.clone(), rot: g.rotation.clone(), scale: g.scale.clone(), skin: t.skin, yaw: t.head ? t.head.rotation.y : 0 };
+  thumbScene.add(g); g.visible = true; g.position.set(0, 0, 0); g.rotation.set(0, 0, 0); g.scale.setScalar(1);
+  if (t.head) t.head.rotation.y = 0;
+  if (t.wave) t.wave.visible = false;
+  applySkin(t, tier);
+  g.updateMatrixWorld(true);
+  const FRAME = { vac: [0, 0.1, 0.08, 0.78], scrub: [0, 0.14, 0.04, 0.95], squeegee: [0, 0.08, 0.06, 0.95], scraper: [0, 0.04, 0.12, 0.5] };
+  const fr = FRAME[id], focus = new THREE.Vector3(), dist = fr ? fr[3] : id === 'rinse' ? 1.3 : 0.62;
+  if (fr) focus.set(fr[0], fr[1], fr[2]);
+  else if (id === 'rinse') t.nozzle.parent.localToWorld(focus.set(0, 0.55, 0));
+  else t.nozzle.parent.getWorldPosition(focus).add(new THREE.Vector3(0, -0.08, 0));
+  thumbCam.position.copy(focus).add(new THREE.Vector3(0.75, 0.62, 1).normalize().multiplyScalar(dist));
+  thumbCam.lookAt(focus);
+  thumbR.render(thumbScene, thumbCam);
+  const url = thumbR.domElement.toDataURL('image/png');
+  parent.add(g); g.visible = saved.vis; g.position.copy(saved.pos); g.rotation.copy(saved.rot); g.scale.copy(saved.scale);
+  if (t.head) t.head.rotation.y = saved.yaw;
+  if (t.wave) t.wave.visible = true;
+  applySkin(t, saved.skin);
+  thumbCache[key] = url;
+  return url;
+}
 function openShop() {
   const chems = TOOL_ORDER.filter(id => unlocked(id) && TOOLS[id].kind === 'chem');
   const all = TOOL_ORDER.filter(unlocked);
   const up = all.map(id => {
     const l = lv(id), T = TOOLS[id], c = toolUpCost(id, l), max = l >= TOOL_UP_MAX;
-    return `<div class="srow"><span class="si">${T.icon}</span><div class="sd"><b>${T.name} <i>рів.${l + 1}</i></b>
-      <small class="skinline">Вигляд: <b style="color:${SKINS[skinTier(l)].css}">${SKINS[skinTier(l)].name}</b>${skinTier(l) < 3 ? ` · наступний <b style="color:${SKINS[skinTier(l) + 1].css}">${SKINS[skinTier(l) + 1].name}</b> з рів.${skinStart[skinTier(l) + 1] + 1}` : ''}</small>
+    const sk = skinTier(l), nx = Math.min(4, sk + 1);
+    const looks = `<div class="looks"><figure><img src="${toolThumb(id, sk)}" alt=""><figcaption style="color:${SKINS[sk].css}">${SKINS[sk].name}</figcaption></figure>${sk < 4 ? `<b>→</b><figure class="next"><img src="${toolThumb(id, nx)}" alt=""><figcaption style="color:${SKINS[nx].css}">${SKINS[nx].name}<br><small>з рів.${skinStart[nx] + 1}</small></figcaption></figure>` : ''}</div>`;
+    return `<div class="srow tool-row">${looks}<div class="sd"><b>${T.icon} ${T.name} <i>рів.${l + 1}</i></b>
+      <small class="skinline">${sk < 4 ? `Наступний вигляд: ${SKIN_DESC[nx]}` : SKIN_DESC[4]}</small>
       <small>швидкість ×${toolPowerMul(l).toFixed(2)}${max ? '' : ` → <b>×${toolPowerMul(l + 1).toFixed(2)}</b>`} · радіус ×${toolRadiusMul(l).toFixed(2)}${max ? '' : ` → <b>×${toolRadiusMul(l + 1).toFixed(2)}</b>`}</small></div>
       <button class="buy" data-up="${id}" ${max || state.money < c ? 'disabled' : ''}>${max ? 'MAX' : '$' + c}</button></div>`;
   }).join('');
@@ -357,7 +419,7 @@ $('shopBody').addEventListener('click', (e) => {
     state.money -= c; state.toolLv[id] = lv(id) + 1;
     const after = skinTier(lv(id));
     applySkin(tools[id], after);
-    if (after > before) { toast(`${TOOLS[id].icon} ${TOOLS[id].name} тепер <b>${SKINS[after].name}</b>!`, 'good'); sfx.win(); }
+    if (after > before) { toast(`${TOOLS[id].icon} ${TOOLS[id].name} тепер <b>${SKINS[after].name}</b>!`, 'good'); sfx.win(); refreshToolbar(); }
   } else if (b.dataset.buy) {
     const [id, t] = b.dataset.buy.split(':'), T = TIERS[+t];
     if (state.money < T.price) return;
@@ -514,7 +576,8 @@ const target = new THREE.Vector3(), contact = new THREE.Vector3(), prev = new TH
 let down = false;
 const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
 function pointer(e) {
-  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  const lift = e.pointerType === 'touch' ? Math.min(80, innerHeight * 0.09) : 0;
+  ndc.set(e.clientX / innerWidth * 2 - 1, -((e.clientY - lift) / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   if (raycaster.ray.intersectPlane(plane, tmp)) {
     const mx = rug.W / 2 + 0.4, mz = rug.D / 2 + 0.4;
@@ -750,9 +813,9 @@ function applyTool(dt, c) {
     }
   }
   const sk = tools[id].skin;
-  if (sk >= 2) for (let k = count((sk === 3 ? 30 : 14) * dt); k--;)
+  if (sk >= 3) for (let k = count((sk === 4 ? 30 : 14) * dt); k--;)
     spawn({ pos: tmp.set(c.x + rand(-0.15, 0.15), TOP + rand(0.03, 0.12), c.z + rand(-0.15, 0.15)), vel: new THREE.Vector3(0, rand(0.1, 0.4), 0),
-      life: rand(0.4, 0.8), size: rand(0.04, 0.08), tex: TEX.spark, kind: 2, color: sk === 3 ? 0xffd54a : 0x5ff2ff });
+      life: rand(0.4, 0.8), size: rand(0.04, 0.08), tex: TEX.spark, kind: 2, color: sk === 4 ? 0xffd54a : 0x5ff2ff });
   if (ti === 2) for (let k = count(20 * dt); k--;)
     spawn({ pos: tmp.set(c.x + rand(-r, r), TOP + 0.06, c.z + rand(-r, r)), life: 0.6, size: rand(0.05, 0.09), tex: TEX.spark, kind: 2, color: 0xe3b8ff });
 }
@@ -896,6 +959,7 @@ function update(dt) {
     }
     if (T.head) T.head.rotation.y = T.yaw;
     rectRing.position.set(contact.x, TOP + 0.004, contact.z); rectRing.rotation.y = T.yaw || 0; rectRing.plate.scale.set(D.rx * rm, D.rz * rm, 1);
+    if (T.halo && T.halo.visible) { T.halo.rotation.z += dt * 2.2; T.halo.position.y = T.halo.userData.y + Math.sin(gameTime * 3) * 0.012; }
     if (T.led) T.led.material.emissiveIntensity = 2 + Math.sin(gameTime * (using ? 14 : 4)) * 1.2;
     if (T.wave) {
       if (!using) { idleT += dt; if (idleT > 0.4 && carried > 0) { carried *= Math.pow(0.25, dt); if (carried < 0.005) carried = 0; } } else idleT = 0;
