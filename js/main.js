@@ -15,7 +15,8 @@ const $ = id => document.getElementById(id);
 
 // ================= save =================
 const SAVE_KEY = 'rugwash2';
-const state = { level: 1, money: 0, muted: true, toolLv: {}, inv: {}, tier: {}, seen: {}, stars: {}, collection: {}, sets: {} };
+export const VERSION = '1.0.0';
+const state = { level: 1, money: 0, muted: true, vibro: true, tutorialDone: false, toolLv: {}, inv: {}, tier: {}, seen: {}, stars: {}, collection: {}, sets: {} };
 try { Object.assign(state, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}')); } catch (e) { /* private mode */ }
 const save = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } };
 const lv = id => state.toolLv[id] || 0;
@@ -28,7 +29,11 @@ function tierOf(id) {
 }
 
 // ================= renderer / scene =================
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); }
+catch (e) { window.__fail?.('Твій браузер або відеокарта не підтримують WebGL, тому гра не може запуститися.'); throw e; }
+renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); window.__fail?.('Графіка зависла (WebGL-контекст втрачено). Перезавантаж сторінку.'); });
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isTouch = matchMedia('(pointer: coarse)').matches;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.75 : 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -242,11 +247,25 @@ function floatText(pos, txt) {
   d.style.left = ((v.x + 1) / 2 * innerWidth) + 'px'; d.style.top = ((1 - v.y) / 2 * innerHeight) + 'px';
   document.body.appendChild(d); setTimeout(() => d.remove(), 1000);
 }
-function addMoney(n, pos) { state.money += n; levelEarn += n; $('moneyVal').textContent = state.money; if (pos) floatText(pos, `+$${n}`); }
+let shownMoney = state.money;
+function bumpMoney() {
+  const from = shownMoney, to = state.money, t0 = performance.now();
+  shownMoney = to;
+  const els = [$('moneyVal'), $('shopMoney')];
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / 650), v = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    for (const el of els) if (el) el.textContent = v;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  if (to > from) { const m = $('money'); m.classList.remove('pulse'); void m.offsetWidth; m.classList.add('pulse'); }
+}
+function addMoney(n, pos) { state.money += n; levelEarn += n; bumpMoney(); if (pos) floatText(pos, `+$${n}`); }
 const cool = {};
 function mistake(key, msg) {
   if (gameTime - (cool[key] ?? -9) < 2.5) return;
-  cool[key] = gameTime; mistakes++; shakeT = 0.25;
+  cool[key] = gameTime; mistakes++; if (!reduceMotion) shakeT = 0.25;
+  if (state.vibro && navigator.vibrate) navigator.vibrate(70);
   toast('❌ ' + msg, 'bad'); sfx.oops();
 }
 function warn(key, msg) {
@@ -265,11 +284,21 @@ function buildToolbar() {
     };
     el.appendChild(b);
   });
+  // tease the next tool that will unlock
+  const next = TOOL_ORDER.filter(id => !unlocked(id)).sort((a, b) => TOOLS[a].unlock - TOOLS[b].unlock)[0];
+  if (next) {
+    const T = TOOLS[next], b = document.createElement('button');
+    b.className = 'tool locked'; b.dataset.locked = '1'; b.setAttribute('aria-label', `${T.name}: відкриється на замовленні №${T.unlock}`);
+    b.innerHTML = `<span class="ic">${T.icon}</span><span class="lockb"><svg class="i"><use href="#i-lock"/></svg></span><span class="nm">з №${T.unlock}</span>`;
+    b.onclick = () => toast(`${T.icon} ${T.name} відкриється на замовленні №${T.unlock}`);
+    el.appendChild(b);
+  }
   refreshToolbar();
 }
 function refreshToolbar() {
   const rec = rug ? recommend() : null;
   for (const b of $('toolbar').children) {
+    if (b.dataset.locked) continue;
     const id = b.dataset.id, T = TOOLS[id];
     b.classList.toggle('sel', id === sel); b.classList.toggle('rec', id === rec && id !== sel);
     b.querySelector('.lv').textContent = lv(id) ? 'рів.' + (lv(id) + 1) : '';
@@ -325,8 +354,114 @@ function renderProgress() {
 }
 
 // ---- overlays ----
-function show(id) { $(id).classList.remove('hidden'); paused = true; down = false; }
-function hide(id) { $(id).classList.add('hidden'); paused = ['intro', 'done', 'shop', 'start', 'collection', 'viewer'].some(o => !$(o).classList.contains('hidden')); }
+const SCREENS = ['start', 'menu', 'help', 'intro', 'done', 'shop', 'collection', 'viewer', 'confirm'];
+const isOpen = id => !$(id).classList.contains('hidden');
+function syncOverlay() {
+  paused = SCREENS.some(isOpen);
+  document.body.classList.toggle('menu-open', isOpen('start'));
+}
+function show(id) { $(id).classList.remove('hidden'); down = false; toolSound(sel, false); syncOverlay(); }
+function hide(id) {
+  if (!isOpen(id)) return;
+  $(id).classList.add('hidden'); syncOverlay();
+  if (id === 'shop') refreshToolbar();
+}
+// close buttons, backdrop clicks and Esc for closable screens
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-close]'); if (b) { sfx.click(); hide(b.dataset.close); } });
+for (const id of SCREENS) {
+  const el = $(id);
+  if (el.hasAttribute('data-closable')) el.addEventListener('click', (e) => { if (e.target === el) hide(id); });
+}
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' && e.key !== 'p' && e.key !== 'P') return;
+  const top = [...SCREENS].reverse().find(id => isOpen(id) && $(id).hasAttribute('data-closable'));
+  if (top) { hide(top); return; }
+  if (playing && !paused && !levelDone) openMenu();
+});
+function confirmBox(title, text, yesLabel, onYes) {
+  $('confirmTitle').textContent = title; $('confirmText').textContent = text; $('confirmYes').textContent = yesLabel;
+  $('confirmYes').onclick = () => { hide('confirm'); onYes(); };
+  show('confirm');
+}
+$('confirmNo').onclick = () => hide('confirm');
+
+// ---- title screen, pause menu, help ----
+function showStart() {
+  const cont = state.level > 1;
+  $('playLabel').textContent = cont ? 'Продовжити' : 'Грати';
+  $('playSub').textContent = cont ? `Замовлення №${state.level}` : '';
+  $('ver').textContent = `v${VERSION}`;
+  playing = false;
+  show('start');
+}
+function setSwitch(id, on) { $(id).setAttribute('aria-checked', on ? 'true' : 'false'); }
+function openMenu() {
+  setSwitch('optSound', !state.muted); setSwitch('optVibro', state.vibro);
+  $('optVibroRow').classList.toggle('hidden', !(isTouch && navigator.vibrate));
+  const inGame = playing && !isOpen('start');
+  $('menuTitle').textContent = inGame ? 'Пауза' : 'Налаштування';
+  for (const id of ['resume', 'optRestart', 'optHome']) $(id).classList.toggle('hidden', !inGame);
+  $('menuFoot').textContent = `Килимна Мийка v${VERSION} · замовлення №${state.level}`;
+  show('menu');
+}
+function openHelp() {
+  const rows = DIRT_ORDER.filter(t => !DIRT[t].derived).map(t => {
+    const D = DIRT[t], steps = D.how.map(id => `${TOOLS[id].icon} ${TOOLS[id].name}`).join(' → ');
+    const from = { oil: 2, wine: 4, gum: 6, mold: 8 }[t];
+    return `<tr><td>${D.icon} ${D.name}${from && from > state.level ? ` <small style="color:#a3acb8">з №${from}</small>` : ''}</td><td class="steps">${steps}</td></tr>`;
+  }).join('');
+  $('helpBody').innerHTML = `<p style="color:#6b7686;font-size:15px">Затисни мишку або палець і веди інструментом по килиму. Кожен шар бруду має свій інструмент і свій порядок.</p>
+    <table class="howto">${rows}</table>
+    <div class="tips">
+      <div>🔵 Наступний правильний інструмент пульсує на панелі.</div>
+      <div>❌ Неправильний порядок розмазує плями й забирає зірку.</div>
+      <div>⭐ Зірки: чисто · без помилок · вклався в час. Більше зірок — більша оплата.</div>
+      <div>🛒 Килими ростуть — прокачуй інструменти в магазині.</div>
+      <div>⌨️ На ПК: клавіші 1–0 обирають інструмент, Esc — пауза.</div>
+    </div>`;
+  show('help');
+}
+$('menuBtn').onclick = () => { sfx.click(); openMenu(); };
+$('resume').onclick = () => hide('menu');
+$('optSound').onclick = () => {
+  state.muted = !state.muted; save(); initAudio(state.muted); setMuted(state.muted); setSwitch('optSound', !state.muted);
+  if (!state.muted) sfx.click();
+};
+$('optVibro').onclick = () => { state.vibro = !state.vibro; save(); setSwitch('optVibro', state.vibro); if (state.vibro) navigator.vibrate?.(40); };
+$('optHelp').onclick = () => openHelp();
+$('optRestart').onclick = () => confirmBox('Почати заново?', 'Цей килим знову стане брудним. Гроші й прокачка залишаться.', 'Почати заново', () => { hide('menu'); startLevel(); });
+$('optHome').onclick = () => { hide('menu'); showStart(); };
+$('optReset').onclick = () => confirmBox('Скинути весь прогрес?', 'Гроші, прокачка, колекція і рівень зникнуть назавжди.', 'Скинути', () => {
+  try { localStorage.removeItem(SAVE_KEY); localStorage.removeItem('rugwash2-thumbs'); } catch (e) { /* ignore */ }
+  location.reload();
+});
+$('startCol').onclick = () => openCollection();
+$('startShop').onclick = () => openShop();
+$('startHelp').onclick = () => openHelp();
+$('startSettings').onclick = () => openMenu();
+
+// ---- first-run coach mark ----
+function showCoach() {
+  if (state.tutorialDone || state.level > 1) return;
+  const b = rugScreenRect(), c = $('coach');
+  c.style.left = ((b.x0 + b.x1) / 2 - 32) + 'px'; c.style.top = ((b.y0 + b.y1) / 2 - 32) + 'px';
+  c.classList.remove('hidden');
+}
+function hideCoach() {
+  if ($('coach').classList.contains('hidden')) return;
+  $('coach').classList.add('hidden');
+  state.tutorialDone = true; save();
+}
+function rugScreenRect() {
+  const pts = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz]) => new THREE.Vector3(sx * rug.W / 2, TOP, sz * rug.D / 2).project(camera));
+  const xs = pts.map(p => (p.x + 1) / 2 * innerWidth), ys = pts.map(p => (1 - p.y) / 2 * innerHeight);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), farX0: Math.min(xs[0], xs[1]), farX1: Math.max(xs[0], xs[1]) };
+}
+
+// pause when the tab is hidden
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { down = false; toolSound(sel, false); if (playing && !paused && !levelDone) openMenu(); }
+});
 function nextIntro() {
   const t = introQueue.shift();
   if (!t) return;
@@ -338,17 +473,18 @@ function nextIntro() {
   show('intro');
 }
 $('introOk').onclick = () => { hide('intro'); sfx.click(); nextIntro(); };
-$('play').onclick = () => { initAudio(state.muted); hide('start'); playing = true; nextIntro(); };
-$('mute').textContent = state.muted ? '🔇' : '🔊';
-$('mute').onclick = () => { state.muted = !state.muted; save(); initAudio(state.muted); setMuted(state.muted); $('mute').textContent = state.muted ? '🔇' : '🔊'; };
+$('play').onclick = () => {
+  initAudio(state.muted); hide('start'); playing = true; sfx.click();
+  nextIntro(); if (!introQueue.length && !isOpen('intro')) setTimeout(showCoach, 350);
+};
 $('shopBtn').onclick = () => openShop();
 $('colBtn').onclick = () => openCollection();
 $('doneCol').onclick = () => openCollection();
 $('colClose').onclick = () => hide('collection');
 $('viewer').onclick = () => hide('viewer');
-$('shopClose').onclick = () => { hide('shop'); refreshToolbar(); };
+$('shopClose').onclick = () => hide('shop');
 $('doneShop').onclick = () => openShop();
-$('next').onclick = () => { hide('done'); state.level++; save(); startLevel(); };
+$('next').onclick = () => { sfx.click(); hide('done'); state.level++; save(); startLevel(); };
 
 // ---- 3D previews of tool looks for the shop ----
 let thumbR = null;
@@ -425,7 +561,8 @@ $('shopBody').addEventListener('click', (e) => {
     if (state.money < T.price) return;
     state.money -= T.price; inv(id)[+t] += T.secs; state.tier[id] = +t;
   }
-  save(); sfx.coin(); $('moneyVal').textContent = state.money; openShop();
+  save(); sfx.coin(); bumpMoney();
+  const md = $('shopBody').closest('.modal'), keep = md.scrollTop; openShop(); md.scrollTop = keep;
 });
 
 function levelComplete() {
@@ -587,7 +724,7 @@ function pointer(e) {
 const cv = renderer.domElement;
 cv.addEventListener('pointerdown', e => {
   if (!playing || paused) return;
-  cv.setPointerCapture(e.pointerId); down = true; pointer(e);
+  cv.setPointerCapture(e.pointerId); down = true; pointer(e); hideCoach();
   if (e.pointerType === 'touch') contact.copy(target);
 });
 cv.addEventListener('pointermove', e => { if (rug) pointer(e); });
@@ -989,14 +1126,10 @@ function update(dt) {
   } else camera.position.copy(camBase);
 }
 
-// debug hooks for automated play-testing
-window.dbg = {
+// debug hooks for automated play-testing (only with ?debug in the URL)
+if (new URLSearchParams(location.search).has('debug')) window.dbg = {
   rug: () => rug, select: selectTool, state, recommend: () => recommend(), openCollection,
-  bounds() {
-    const pts = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz]) => new THREE.Vector3(sx * rug.W / 2, TOP, sz * rug.D / 2).project(camera));
-    const xs = pts.map(p => (p.x + 1) / 2 * innerWidth), ys = pts.map(p => (1 - p.y) / 2 * innerHeight);
-    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), farX0: Math.min(xs[0], xs[1]), farX1: Math.max(xs[0], xs[1]) };
-  },
+  bounds: () => rugScreenRect(),
   start(level) { state.level = level; startLevel(); },
   // deterministic simulation: drive the tool in world coords and advance n fixed steps
   drive(x, z, press) { target.set(x, TOP, z); down = press; },
@@ -1011,3 +1144,8 @@ window.dbg = {
 $('moneyVal').textContent = state.money;
 startLevel();
 frame();
+// everything is initialised: drop the loader and show the title
+// (not tied to requestAnimationFrame, which does not run in background tabs)
+window.__ready = true; clearTimeout(window.__bootTimer);
+$('loader').classList.add('out'); setTimeout(() => $('loader').classList.add('hidden'), 600);
+showStart();
